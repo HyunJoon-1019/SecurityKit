@@ -1,0 +1,89 @@
+name: Headers
+
+# 이 저장소는 포트폴리오 공개용이라 구현부(src/)가 빠져 있다. 빌드나
+# 테스트 실행으로는 확인할 수 없으므로, 공개한 헤더와 검증 스위트가
+# 그것들끼리 어긋나지 않았는지를 검사한다.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  self-containment:
+    name: Header self-containment (C++17)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile every public header on its own
+        run: |
+          set -u
+          fail=0
+          total=0
+          for h in $(find include -name '*.h' | sort); do
+            # 같은 헤더를 두 번 포함해 include guard 까지 함께 검증
+            printf '#include "%s"\n#include "%s"\nint main(){return 0;}\n' "$h" "$h" > tu.cpp
+            total=$((total+1))
+            if g++ -std=c++17 tu.cpp -I. -Iinclude -Wall -Wextra -fsyntax-only 2> err.log; then
+              echo "  ok    $h"
+            else
+              echo "  FAIL  $h"
+              sed 's/^/          /' err.log
+              fail=1
+            fi
+          done
+          rm -f tu.cpp err.log
+          echo "---"
+          echo "검사한 헤더: $total"
+          exit $fail
+
+  umbrella:
+    name: Umbrella header pulls in every module
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SecurityKit.h lists every public module header
+        run: |
+          set -u
+          # SecurityKit.h 를 포함하면 모든 모듈이 들어와야 한다. 새 헤더를
+          # 추가하고 우산 헤더에 넣는 것을 잊는 일을 막는다.
+          fail=0
+          for h in $(cd include/SecurityKit && find . -name '*.h' \
+                       ! -name 'SecurityKit.h' ! -name 'SecurityKitTypes.h' | sed 's|^\./||' | sort); do
+            if grep -q "\"$h\"" include/SecurityKit/SecurityKit.h; then
+              echo "  ok      $h"
+            else
+              echo "  MISSING $h"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  harness:
+    name: Test harness is self-contained
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile tests/test_harness.hpp and vectors.hpp on their own
+        run: |
+          set -u
+          # 하네스와 벡터 표는 표준 헤더만 쓰므로 구현부 없이도 컴파일된다.
+          for h in tests/test_harness.hpp tests/vectors.hpp; do
+            printf '#include "%s"\n#include "%s"\nint main(){return 0;}\n' "$h" "$h" > tu.cpp
+            g++ -std=c++17 tu.cpp -I. -Wall -Wextra -fsyntax-only
+            echo "  ok      $h"
+          done
+          rm -f tu.cpp
+
+  vectors:
+    name: Published vectors are what they claim
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Recompute every vector that Python can reproduce
+        run: python3 .github/scripts/check_vectors.py
